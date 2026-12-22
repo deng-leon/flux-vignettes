@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FLUX Vignettes</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
+  form { display: grid; gap: .6rem; max-width: 520px; }
+  label { display: grid; gap: .2rem; font-weight: 600; }
+  input, textarea, select, button { font: inherit; padding: .4rem; }
+  #shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1rem; margin-top: 1.5rem; }
+  figure { margin: 0; border: 1px solid #ccc; border-radius: 8px; padding: .6rem; }
+  img { width: 100%; border-radius: 4px; }
+  details { font-size: 13px; }
+  fieldset { border: 0; padding: 0; margin: .5rem 0 0; }
+  fieldset label { display: block; font-weight: 400; }
+</style>
+</head>
+<body>
+<h1>Retail campaign vignette</h1>
+<p>One product brief becomes a hero shot and market variants, edited from that hero.</p>
+<form id="brief">
+  <label>Product <input name="product" value="a ceramic travel mug" required></label>
+  <label>Description <textarea name="description" rows="2" required>matte glaze, cork lid, minimal Scandinavian design</textarea></label>
+  <label>Brand color <input name="brand_color" type="color" value="#1f6f5c"></label>
+  <label>Model
+    <select name="model">
+      <option value="flux-3-image">FLUX 3 Image</option>
+      <option value="flux-3-image-klein">FLUX 3 Image Klein (faster)</option>
+    </select>
+  </label>
+  <button>Generate campaign (4 images, uses API credits)</button>
+</form>
+<p id="status" role="status"></p>
+<div id="shots"></div>
+
+<script>
+const $ = (selector) => document.querySelector(selector);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+
+async function api(path, method = "GET", body) {
+  const response = await fetch(path, {
+    method,
+    headers: body && { "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(JSON.stringify(data.detail));
+  return data;
+}
+
+function reviewForm(campaignId, name, shot) {
+  const saved = shot.review || {};
+  const checks = [
+    ["product_preserved", "Product unchanged"],
+    ["on_brand", "On brand"],
+    ["text_correct", "Text correct (or no text)"],
+  ].map(([key, label]) => {
+    const box = el("input", { type: "checkbox", name: key, checked: !!saved[key] });
+    return el("label", {}, box, " " + label);
+  });
+  const state = el("span", { textContent: saved.verdict ? " " + saved.verdict : "" });
+  const fieldset = el("fieldset", {}, ...checks);
+  for (const verdict of ["approved", "rejected"]) {
+    fieldset.append(el("button", {
+      type: "button",
+      textContent: verdict === "approved" ? "Approve" : "Reject",
+      onclick: async () => {
+        const body = { verdict };
+        for (const box of fieldset.querySelectorAll("input")) body[box.name] = box.checked;
+        try {
+          await api(`/api/campaigns/${campaignId}/shots/${name}/review`, "PUT", body);
+          state.textContent = " " + verdict;
+        } catch (error) {
+          state.textContent = " " + error.message;
+        }
+      },
+    }));
+  }
+  fieldset.append(state);
+  return fieldset;
+}
+
+function render(campaign) {
+  const finished = campaign.status !== "running";
+  $("#shots").replaceChildren(...Object.entries(campaign.shots).map(([name, shot]) => {
+    const figure = el("figure", {}, el("strong", { textContent: name }));
+    if (shot.status !== "ready") {
+      figure.append(el("p", { textContent: shot.error || shot.status }));
+      return figure;
+    }
+    figure.append(
+      el("img", { src: shot.file, alt: `${name} variant` }),
+      el("div", { textContent: `${shot.seconds}s · ${shot.credits ?? "?"} credits · brand color ΔE ${shot.brand_color_delta_e}` }),
+      el("details", {}, el("summary", { textContent: "Prompts" }),
+        el("p", { textContent: shot.prompt }),
+        el("p", { textContent: shot.expanded_prompt || "" })),
+    );
+    if (finished) figure.append(reviewForm(campaign.id, name, shot));
+    return figure;
+  }));
+}
+
+$("#brief").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button");
+  button.disabled = true;
+  try {
+    let campaign = await api("/api/campaigns", "POST", Object.fromEntries(new FormData(event.target)));
+    while (campaign.status === "running") {
+      $("#status").textContent = "Generating…";
+      render(campaign);
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      campaign = await api(`/api/campaigns/${campaign.id}`);
+    }
+    render(campaign);
+    $("#status").textContent = `Campaign ${campaign.status}.`;
+  } catch (error) {
+    $("#status").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
